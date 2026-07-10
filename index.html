@@ -146,6 +146,20 @@
     cursor:pointer;
   }
   .preset-btn:hover{background:var(--gold-light);border-color:var(--gold);}
+  .math-toolbar{display:flex;flex-wrap:wrap;gap:5px;margin:8px 0 14px 0;}
+  .mtb-btn{
+    font-family:'IBM Plex Mono',monospace;
+    font-size:0.78rem;
+    font-weight:600;
+    background:var(--navy);
+    color:#fff;
+    border:1px solid var(--navy);
+    padding:5px 10px;
+    border-radius:5px;
+    cursor:pointer;
+    min-width:30px;
+  }
+  .mtb-btn:hover{background:var(--navy-light);}
   .btn-primary{
     width:100%;
     background:var(--navy);
@@ -214,9 +228,14 @@
   }
   .error-msg{
     color:var(--danger);
-    font-size:0.75rem;
-    margin-top:8px;
-    font-family:'IBM Plex Mono',monospace;
+    font-size:0.78rem;
+    margin-top:10px;
+    padding:9px 11px;
+    background:#FBEAE5;
+    border:1px solid var(--danger);
+    border-radius:6px;
+    line-height:1.4;
+    font-family:'IBM Plex Sans',sans-serif;
     display:none;
   }
   ::-webkit-scrollbar{width:8px;}
@@ -238,6 +257,7 @@
   <button data-mod="prismas">Prismas</button>
   <button data-mod="piramides">Pirámides</button>
   <button data-mod="superficies">Superficies matemáticas</button>
+  <button data-mod="topologicas">Figuras topológicas</button>
   <button data-mod="revolucion">Sólidos de revolución</button>
 </nav>
 
@@ -424,6 +444,73 @@ function renderInfo(cards){
 function fmt(n){
   if(!isFinite(n)) return '—';
   return n.toLocaleString('es-CL', {maximumFractionDigits:3});
+}
+
+/* ---------- Normalización de fórmulas ---------- */
+// Permite notación flexible: x², x3 (=x^3), 3xy2 (=3*x*y^2), signos unicode
+// copiados desde Word/LaTeX, etc. math.js por sí solo es muy estricto con la
+// sintaxis (interpreta "x3" como una variable llamada "x3", no como x^3).
+function normalizeExpr(raw){
+  let s = raw;
+
+  // Limpieza de "ruido" típico al copiar/pegar desde Word, PDF, chats, etc.
+  s = s.replace(/[\u200B-\u200D\uFEFF\u00AD]/g, '');   // espacios/guiones invisibles y BOM
+  s = s.replace(/[\u00A0\u2000-\u200A\u202F\u205F]/g, ' '); // espacios no estándar -> espacio normal
+  s = s.replace(/[\u2010-\u2015\u2212]/g, '-');        // guiones largos/medios/minus -> '-'
+  s = s.replace(/[\u00D7\u2715\u2716\u2217]/g, '*');    // × ⋅ ∗ -> *
+  s = s.replace(/\u00F7/g, '/');                        // ÷ -> /
+  s = s.replace(/[\u2018\u2019]/g, "'").replace(/[\u201C\u201D]/g, '"');
+  s = s.trim();
+
+  const superMap = {'⁰':'0','¹':'1','²':'2','³':'3','⁴':'4','⁵':'5','⁶':'6','⁷':'7','⁸':'8','⁹':'9'};
+  s = s.replace(/([a-zA-Z0-9)])([⁰¹²³⁴⁵⁶⁷⁸⁹]+)/g, (m, base, sup) => {
+    const digits = sup.split('').map(c => superMap[c]).join('');
+    return base + '^' + digits;
+  });
+
+  s = s.replace(/([xy])(?=[xy])/g, '$1*');           // xy, yx, xx -> x*y, etc.
+  s = s.replace(/\b([xy])(\d+)/g, '$1^$2');          // x3, y2 -> x^3, y^2
+
+  const FN = 'sin|cos|tan|sqrt|exp|log|abs|pow|atan|asin|acos|sinh|cosh|tanh';
+  s = s.replace(new RegExp(`(\\d)(${FN})\\(`, 'g'), '$1*$2(');  // 2sin( -> 2*sin(
+  s = s.replace(/(\d)([xy(])/g, '$1*$2');            // 3x, 3( -> 3*x, 3*(
+  s = s.replace(/([xy])(\()/g, '$1*$2');             // x( -> x*(
+  s = s.replace(/(\))([xy0-9(])/g, '$1*$2');         // )x, )2, )( -> )*x, )*2, )*(
+  s = s.replace(new RegExp(`([xy])(${FN})\\(`, 'g'), '$1*$2('); // xsin( -> x*sin(
+
+  return s;
+}
+
+/* ---------- Barra de inserción matemática (evita depender de copiar/pegar o tipear ^ a mano) ---------- */
+function insertAtCursor(input, text){
+  const start = input.selectionStart ?? input.value.length;
+  const end = input.selectionEnd ?? input.value.length;
+  input.value = input.value.slice(0,start) + text + input.value.slice(end);
+  let pos = start + text.length;
+  if(text === '()') pos = start + 1;
+  input.focus();
+  input.setSelectionRange(pos,pos);
+}
+function mathToolbarHTML(vars){
+  const btns = [];
+  vars.forEach(v=> btns.push({label:`${v}²`, insert:`${v}^2`}));
+  vars.forEach(v=> btns.push({label:`${v}³`, insert:`${v}^3`}));
+  btns.push({label:'^', insert:'^'});
+  if(vars.length>1) btns.push({label:`${vars[0]}${vars[1]}`, insert:`${vars[0]}*${vars[1]}`});
+  btns.push({label:'√', insert:'sqrt('});
+  btns.push({label:'π', insert:'pi'});
+  btns.push({label:'e', insert:'e'});
+  btns.push({label:'sin', insert:'sin('});
+  btns.push({label:'cos', insert:'cos('});
+  btns.push({label:'tan', insert:'tan('});
+  btns.push({label:'( )', insert:'()'});
+  return `<div class="math-toolbar">${btns.map(b=>`<button type="button" class="mtb-btn" data-insert="${b.insert.replace(/"/g,'&quot;')}">${b.label}</button>`).join('')}</div>`;
+}
+function wireMathToolbar(prefix){
+  const input = document.getElementById(`${prefix}-expr`);
+  document.querySelectorAll('#panel-left .mtb-btn').forEach(btn=>{
+    btn.addEventListener('click', ()=> insertAtCursor(input, btn.dataset.insert));
+  });
 }
 
 /* ---------- Controles de exportación reutilizables ---------- */
@@ -653,7 +740,7 @@ function wirePiramides(){
 }
 
 /* =====================================================
-   MÓDULO 4: SUPERFICIES MATEMÁTICAS z = f(x,y)
+   MÓDULO 4: SUPERFICIES MATEMÁTICAS z = f(x,y)  (genérico)
 ===================================================== */
 const SURFACE_PRESETS = {
   'Paraboloide': 'x^2 + y^2',
@@ -661,57 +748,66 @@ const SURFACE_PRESETS = {
   'Onda': 'sin(x)*cos(y)',
   'Gaussiana': 'e^(-(x^2+y^2))',
 };
-function panelSuperficies(){
+const TOPOLOGIA_PRESETS = {
+  'Silla de mono': 'x^3 - 3xy^2',
+  'Ondas cruzadas': 'sin(x)sin(y)',
+  'Sombrero mexicano': 'cos(sqrt(x^2+y^2))',
+  'Ondas concéntricas': 'sin(x^2+y^2)',
+};
+
+function panelSurfaceModule(cfg){
+  const {prefix, title, desc, presets, expr, xmin, xmax, ymin, ymax, res} = cfg;
   return `
-    <h2>Generador de Superficies Matemáticas</h2>
-    <p class="desc">Escribe z = f(x,y) usando sintaxis math.js (^, sin, cos, sqrt, e, pi).</p>
+    <h2>${title}</h2>
+    <p class="desc">${desc}</p>
     <div class="presets">
-      ${Object.entries(SURFACE_PRESETS).map(([label,expr])=>`<button class="preset-btn" data-expr="${expr}">${label}</button>`).join('')}
+      ${Object.entries(presets).map(([label,e])=>`<button class="preset-btn" data-expr="${e}">${label}</button>`).join('')}
     </div>
     <div class="field">
       <label>z =</label>
-      <input type="text" id="s-expr" value="x^2 + y^2">
+      <input type="text" id="${prefix}-expr" value="${expr}">
+    </div>
+    ${mathToolbarHTML(['x','y'])}
+    <div class="field-row">
+      <div class="field"><label>x mín</label><input type="number" id="${prefix}-xmin" value="${xmin}" step="0.5"></div>
+      <div class="field"><label>x máx</label><input type="number" id="${prefix}-xmax" value="${xmax}" step="0.5"></div>
     </div>
     <div class="field-row">
-      <div class="field"><label>x mín</label><input type="number" id="s-xmin" value="-2" step="0.5"></div>
-      <div class="field"><label>x máx</label><input type="number" id="s-xmax" value="2" step="0.5"></div>
-    </div>
-    <div class="field-row">
-      <div class="field"><label>y mín</label><input type="number" id="s-ymin" value="-2" step="0.5"></div>
-      <div class="field"><label>y máx</label><input type="number" id="s-ymax" value="2" step="0.5"></div>
+      <div class="field"><label>y mín</label><input type="number" id="${prefix}-ymin" value="${ymin}" step="0.5"></div>
+      <div class="field"><label>y máx</label><input type="number" id="${prefix}-ymax" value="${ymax}" step="0.5"></div>
     </div>
     <div class="field">
       <label>Resolución (grilla)</label>
-      <input type="number" id="s-res" value="40" min="8" max="120" step="2">
+      <input type="number" id="${prefix}-res" value="${res}" min="8" max="120" step="2">
     </div>
     <div class="field">
       <label>Escala vertical (Z)</label>
-      <input type="number" id="s-zscale" value="1" min="0.05" step="0.05">
+      <input type="number" id="${prefix}-zscale" value="1" min="0.05" step="0.05">
     </div>
-    <button class="btn-primary" id="s-generar">Generar superficie</button>
-    ${exportControlsHTML('s')}
-    <div class="error-msg" id="s-error"></div>
+    <button class="btn-primary" id="${prefix}-generar">Generar superficie</button>
+    ${exportControlsHTML(prefix)}
+    <div class="error-msg" id="${prefix}-error"></div>
   `;
 }
-function wireSuperficies(){
+function wireSurfaceModule(prefix){
   document.querySelectorAll('.preset-btn').forEach(btn=>{
     btn.addEventListener('click', ()=>{
-      document.getElementById('s-expr').value = btn.dataset.expr;
+      document.getElementById(`${prefix}-expr`).value = btn.dataset.expr;
       generar();
     });
   });
   function generar(){
-    const errEl = document.getElementById('s-error');
+    const errEl = document.getElementById(`${prefix}-error`);
     errEl.style.display = 'none';
     try{
-      const exprStr = document.getElementById('s-expr').value;
+      const exprStr = normalizeExpr(document.getElementById(`${prefix}-expr`).value);
       const compiled = math.compile(exprStr);
-      const xmin = parseFloat(document.getElementById('s-xmin').value);
-      const xmax = parseFloat(document.getElementById('s-xmax').value);
-      const ymin = parseFloat(document.getElementById('s-ymin').value);
-      const ymax = parseFloat(document.getElementById('s-ymax').value);
-      const res = Math.max(4, parseInt(document.getElementById('s-res').value));
-      const zscale = parseFloat(document.getElementById('s-zscale').value) || 1;
+      const xmin = parseFloat(document.getElementById(`${prefix}-xmin`).value);
+      const xmax = parseFloat(document.getElementById(`${prefix}-xmax`).value);
+      const ymin = parseFloat(document.getElementById(`${prefix}-ymin`).value);
+      const ymax = parseFloat(document.getElementById(`${prefix}-ymax`).value);
+      const res = Math.max(4, parseInt(document.getElementById(`${prefix}-res`).value));
+      const zscale = parseFloat(document.getElementById(`${prefix}-zscale`).value) || 1;
 
       if(xmax<=xmin || ymax<=ymin) throw new Error('Rango inválido: máx debe ser mayor que mín.');
 
@@ -719,13 +815,18 @@ function wireSuperficies(){
       const positions = new Float32Array(nx*ny*3);
       let zmin = Infinity, zmax = -Infinity;
       const zvals = new Float32Array(nx*ny);
+      let validCount = 0;
 
       for(let j=0;j<ny;j++){
         for(let i=0;i<nx;i++){
           const x = xmin + (xmax-xmin)*(i/(nx-1));
           const y = ymin + (ymax-ymin)*(j/(ny-1));
           let z = compiled.evaluate({x,y});
-          if(typeof z !== 'number' || !isFinite(z)) z = 0;
+          if(typeof z === 'number' && isFinite(z)){
+            validCount++;
+          } else {
+            z = 0;
+          }
           zvals[j*nx+i] = z;
           if(z<zmin) zmin=z;
           if(z>zmax) zmax=z;
@@ -734,6 +835,9 @@ function wireSuperficies(){
           positions[idx+1] = z*zscale;
           positions[idx+2] = y;
         }
+      }
+      if(validCount === 0){
+        throw new Error('La fórmula no produjo ningún valor numérico real en este rango. Revisa que sea una expresión (no una asignación "f(x,y)=..." ni una ecuación con variables adicionales), y que el dominio sea válido (ej. evita raíces de negativos).');
       }
       const indices = [];
       for(let j=0;j<ny-1;j++){
@@ -757,11 +861,31 @@ function wireSuperficies(){
       errEl.style.display = 'block';
     }
   }
-  document.getElementById('s-generar').addEventListener('click', generar);
-  wireExportControls('s', ()=>'superficie_matematica');
+  document.getElementById(`${prefix}-generar`).addEventListener('click', generar);
+  document.getElementById(`${prefix}-expr`).addEventListener('keydown', (ev)=>{
+    if(ev.key === 'Enter'){ ev.preventDefault(); generar(); }
+  });
+  wireMathToolbar(prefix);
+  wireExportControls(prefix, ()=> prefix==='t' ? 'figura_topologica' : 'superficie_matematica');
   generar();
-  window.__mpModuleRegen = generar;
 }
+function panelSuperficies(){
+  return panelSurfaceModule({
+    prefix:'s', title:'Generador de Superficies Matemáticas',
+    desc:'Escribe z = f(x,y). Acepta sintaxis math.js (^, sin, cos, sqrt) y notación flexible: x², 3xy, x3 (=x³).',
+    presets:SURFACE_PRESETS, expr:'x^2 + y^2', xmin:-2,xmax:2,ymin:-2,ymax:2,res:40
+  });
+}
+function wireSuperficies(){ wireSurfaceModule('s'); }
+
+function panelTopologicas(){
+  return panelSurfaceModule({
+    prefix:'t', title:'Figuras Topológicas',
+    desc:'Superficies con puntos de silla, simetrías y patrones ondulados — útiles para Cálculo en varias variables, Topología y Didáctica de la Matemática. Acepta notación flexible: x3, 3xy2, x², sin(x)sin(y).',
+    presets:TOPOLOGIA_PRESETS, expr:'x^3 - 3xy^2', xmin:-2,xmax:2,ymin:-2,ymax:2,res:50
+  });
+}
+function wireTopologicas(){ wireSurfaceModule('t'); }
 
 /* =====================================================
    MÓDULO 5: SÓLIDOS DE REVOLUCIÓN
@@ -783,6 +907,7 @@ function panelRevolucion(){
       <label>y =</label>
       <input type="text" id="r-expr" value="0.3*x^2 + 0.3">
     </div>
+    ${mathToolbarHTML(['x'])}
     <div class="field-row">
       <div class="field"><label>x mín</label><input type="number" id="r-xmin" value="0" step="0.25"></div>
       <div class="field"><label>x máx</label><input type="number" id="r-xmax" value="4" step="0.25"></div>
@@ -807,7 +932,7 @@ function wireRevolucion(){
     const errEl = document.getElementById('r-error');
     errEl.style.display = 'none';
     try{
-      const exprStr = document.getElementById('r-expr').value;
+      const exprStr = normalizeExpr(document.getElementById('r-expr').value);
       const compiled = math.compile(exprStr);
       const xmin = parseFloat(document.getElementById('r-xmin').value);
       const xmax = parseFloat(document.getElementById('r-xmax').value);
@@ -817,14 +942,18 @@ function wireRevolucion(){
 
       const points = [];
       const radii = [];
+      let validCount = 0;
       for(let i=0;i<=segPerfil;i++){
         const x = xmin + (xmax-xmin)*(i/segPerfil);
         let y = compiled.evaluate({x});
-        if(typeof y !== 'number' || !isFinite(y)) y = 0;
+        if(typeof y === 'number' && isFinite(y)){ validCount++; } else { y = 0; }
         y = Math.abs(y);
         radii.push(y);
         // LatheGeometry rota alrededor del eje Y usando puntos (radio, altura)
         points.push(new THREE.Vector2(Math.max(y, 0.0001), x));
+      }
+      if(validCount === 0){
+        throw new Error('La fórmula no produjo ningún valor numérico real en este rango. Revisa que sea una expresión y=f(x) válida (no una asignación ni definición de función).');
       }
       const geo = new THREE.LatheGeometry(points, segRad);
       // Alinear visualmente con el eje X (Lathe gira nativamente sobre Y)
@@ -854,6 +983,10 @@ function wireRevolucion(){
     }
   }
   document.getElementById('r-generar').addEventListener('click', generar);
+  document.getElementById('r-expr').addEventListener('keydown', (ev)=>{
+    if(ev.key === 'Enter'){ ev.preventDefault(); generar(); }
+  });
+  wireMathToolbar('r');
   wireExportControls('r', ()=>'solido_revolucion');
   generar();
 }
@@ -866,6 +999,7 @@ const MODULES = {
   prismas:     {panel:panelPrismas,     wire:wirePrismas},
   piramides:   {panel:panelPiramides,   wire:wirePiramides},
   superficies: {panel:panelSuperficies, wire:wireSuperficies},
+  topologicas: {panel:panelTopologicas, wire:wireTopologicas},
   revolucion:  {panel:panelRevolucion,  wire:wireRevolucion},
 };
 
