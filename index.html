@@ -784,6 +784,10 @@ function panelSurfaceModule(cfg){
       <label>Escala vertical (Z)</label>
       <input type="number" id="${prefix}-zscale" value="1" min="0.05" step="0.05">
     </div>
+    <div class="field">
+      <label>Espesor de base (cm)</label>
+      <input type="number" id="${prefix}-base" value="0.3" min="0.05" step="0.05">
+    </div>
     <button class="btn-primary" id="${prefix}-generar">Generar superficie</button>
     ${exportControlsHTML(prefix)}
     <div class="error-msg" id="${prefix}-error"></div>
@@ -808,13 +812,14 @@ function wireSurfaceModule(prefix){
       const ymax = parseFloat(document.getElementById(`${prefix}-ymax`).value);
       const res = Math.max(4, parseInt(document.getElementById(`${prefix}-res`).value));
       const zscale = parseFloat(document.getElementById(`${prefix}-zscale`).value) || 1;
+      const baseThickness = Math.max(0.05, parseFloat(document.getElementById(`${prefix}-base`).value) || 0.3);
 
       if(xmax<=xmin || ymax<=ymin) throw new Error('Rango inválido: máx debe ser mayor que mín.');
 
       const nx = res, ny = res;
-      const positions = new Float32Array(nx*ny*3);
+      const count = nx*ny;
+      const topPositions = new Float32Array(count*3);
       let zmin = Infinity, zmax = -Infinity;
-      const zvals = new Float32Array(nx*ny);
       let validCount = 0;
 
       for(let j=0;j<ny;j++){
@@ -827,25 +832,61 @@ function wireSurfaceModule(prefix){
           } else {
             z = 0;
           }
-          zvals[j*nx+i] = z;
           if(z<zmin) zmin=z;
           if(z>zmax) zmax=z;
           const idx = (j*nx+i)*3;
-          positions[idx] = x;
-          positions[idx+1] = z*zscale;
-          positions[idx+2] = y;
+          topPositions[idx] = x;
+          topPositions[idx+1] = z*zscale;
+          topPositions[idx+2] = y;
         }
       }
       if(validCount === 0){
         throw new Error('La fórmula no produjo ningún valor numérico real en este rango. Revisa que sea una expresión (no una asignación "f(x,y)=..." ni una ecuación con variables adicionales), y que el dominio sea válido (ej. evita raíces de negativos).');
       }
+
+      // Construir un sólido cerrado (manifold): superficie superior + base plana +
+      // paredes laterales que las unen, para que sea imprimible en 3D.
+      const baseY = zmin*zscale - baseThickness;
+      const positions = new Float32Array(count*2*3);
+      positions.set(topPositions, 0);
+      for(let j=0;j<ny;j++){
+        for(let i=0;i<nx;i++){
+          const src = (j*nx+i)*3;
+          const dst = (count + j*nx+i)*3;
+          positions[dst] = topPositions[src];
+          positions[dst+1] = baseY;
+          positions[dst+2] = topPositions[src+2];
+        }
+      }
+
       const indices = [];
+      // Tapa superior (la superficie matemática)
       for(let j=0;j<ny-1;j++){
         for(let i=0;i<nx-1;i++){
           const a = j*nx+i, b=j*nx+i+1, c=(j+1)*nx+i, d=(j+1)*nx+i+1;
           indices.push(a,c,b, b,c,d);
         }
       }
+      // Tapa inferior (plana, orden invertido para que la normal mire hacia abajo)
+      for(let j=0;j<ny-1;j++){
+        for(let i=0;i<nx-1;i++){
+          const a = count+j*nx+i, b = count+j*nx+i+1, c = count+(j+1)*nx+i, d = count+(j+1)*nx+i+1;
+          indices.push(a,b,c, b,d,c);
+        }
+      }
+      // Paredes laterales: recorren el perímetro de la grilla uniendo tapa sup. e inf.
+      const perim = [];
+      for(let i=0;i<nx;i++) perim.push(i);                          // fila j=0
+      for(let j=1;j<ny;j++) perim.push(j*nx+(nx-1));                // columna i=nx-1
+      for(let i=nx-2;i>=0;i--) perim.push((ny-1)*nx+i);             // fila j=ny-1
+      for(let j=ny-2;j>=1;j--) perim.push(j*nx);                    // columna i=0
+      const L = perim.length;
+      for(let k=0;k<L;k++){
+        const p0 = perim[k], p1 = perim[(k+1)%L];
+        const t0=p0, t1=p1, b0=count+p0, b1=count+p1;
+        indices.push(t0, b0, t1,  t1, b0, b1);
+      }
+
       const geo = new THREE.BufferGeometry();
       geo.setAttribute('position', new THREE.BufferAttribute(positions,3));
       geo.setIndex(indices);
@@ -855,6 +896,7 @@ function wireSurfaceModule(prefix){
         {label:'z mín', value:fmt(zmin)},
         {label:'z máx', value:fmt(zmax)},
         {label:'Malla', value:`${nx}×${ny}`},
+        {label:'Base', value:fmt(baseThickness)+' cm'},
       ]);
     }catch(e){
       errEl.textContent = 'Error en la ecuación: '+e.message;
@@ -899,7 +941,7 @@ const REVOLUTION_PRESETS = {
 function panelRevolucion(){
   return `
     <h2>Sólidos de Revolución</h2>
-    <p class="desc">Escribe y = f(x) en términos de x (radio). Se rota 360° sobre el eje X. Los valores negativos se toman como valor absoluto.</p>
+    <p class="desc">Escribe y = f(x) en términos de x (radio). Matemáticamente se rota 360° sobre el eje X, pero el modelo se para en vertical automáticamente para imprimir, con el extremo de mayor radio hacia abajo (más estable).</p>
     <div class="presets">
       ${Object.entries(REVOLUTION_PRESETS).map(([label,expr])=>`<button class="preset-btn" data-expr="${expr}">${label}</button>`).join('')}
     </div>
@@ -949,15 +991,66 @@ function wireRevolucion(){
         if(typeof y === 'number' && isFinite(y)){ validCount++; } else { y = 0; }
         y = Math.abs(y);
         radii.push(y);
-        // LatheGeometry rota alrededor del eje Y usando puntos (radio, altura)
-        points.push(new THREE.Vector2(Math.max(y, 0.0001), x));
+        points.push({radius: Math.max(y, 0.0001), height: x});
       }
       if(validCount === 0){
         throw new Error('La fórmula no produjo ningún valor numérico real en este rango. Revisa que sea una expresión y=f(x) válida (no una asignación ni definición de función).');
       }
-      const geo = new THREE.LatheGeometry(points, segRad);
-      // Alinear visualmente con el eje X (Lathe gira nativamente sobre Y)
-      geo.rotateZ(Math.PI/2);
+
+      // Construcción manual (no LatheGeometry) para poder tapar ambos extremos:
+      // si el radio no llega a 0 en los bordes (ej. un jarrón o una copa), el
+      // barrido de revolución deja un tubo hueco y abierto, no un sólido
+      // imprimible. Aquí se cierran ambas tapas con un abanico de triángulos.
+      //
+      // Orientación: matemáticamente la rotación es sobre el eje X, pero para
+      // IMPRIMIR el sólido debe pararse con su eje vertical (Y) y el extremo
+      // de mayor radio hacia abajo (más estable y con más superficie de
+      // adherencia a la cama) — si no, quedaría acostado de lado, apoyado en
+      // una línea de contacto, y necesitaría soporte en toda su longitud.
+      const P = points.length, A = segRad;
+      const biggerAtStart = radii[0] >= radii[radii.length-1];
+      const mapHeightToY = (h) => biggerAtStart ? (xmax - h) : (h - xmin);
+
+      const positions = new Float32Array((P*A + 2) * 3);
+      for(let p=0;p<P;p++){
+        const py = mapHeightToY(points[p].height);
+        for(let a=0;a<A;a++){
+          const angle = (a/A) * Math.PI * 2;
+          const idx = (p*A+a)*3;
+          positions[idx]   = points[p].radius * Math.cos(angle);
+          positions[idx+1] = py;
+          positions[idx+2] = points[p].radius * Math.sin(angle);
+        }
+      }
+      const centerStart = P*A, centerEnd = P*A+1;
+      positions[centerStart*3]   = 0;
+      positions[centerStart*3+1] = mapHeightToY(points[0].height);
+      positions[centerStart*3+2] = 0;
+      positions[centerEnd*3]     = 0;
+      positions[centerEnd*3+1]   = mapHeightToY(points[P-1].height);
+      positions[centerEnd*3+2]   = 0;
+
+      const vidx = (p,a) => p*A+a;
+      const indices = [];
+      for(let p=0;p<P-1;p++){
+        for(let a=0;a<A;a++){
+          const a1 = (a+1)%A;
+          const i00=vidx(p,a), i01=vidx(p,a1), i10=vidx(p+1,a), i11=vidx(p+1,a1);
+          indices.push(i00,i10,i01,  i01,i10,i11);
+        }
+      }
+      for(let a=0;a<A;a++){
+        const a1=(a+1)%A;
+        indices.push(centerStart, vidx(0,a1), vidx(0,a));
+      }
+      for(let a=0;a<A;a++){
+        const a1=(a+1)%A;
+        indices.push(centerEnd, vidx(P-1,a), vidx(P-1,a1));
+      }
+
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.BufferAttribute(positions,3));
+      geo.setIndex(indices);
       setModel(geo);
 
       // Volumen por método de discos: V = pi * integral(f(x)^2 dx), Simpson
@@ -974,8 +1067,9 @@ function wireRevolucion(){
 
       renderInfo([
         {label:'Radio máx', value:fmt(Math.max(...radii))},
-        {label:'Longitud eje', value:fmt(xmax-xmin)},
+        {label:'Altura (eje)', value:fmt(xmax-xmin)},
         {label:'Volumen', value:fmt(volume)},
+        {label:'Impresión', value: biggerAtStart ? `x=${fmt(xmin)} abajo` : `x=${fmt(xmax)} abajo`},
       ]);
     }catch(e){
       errEl.textContent = 'Error en la ecuación: '+e.message;
